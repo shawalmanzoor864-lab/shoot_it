@@ -46,7 +46,7 @@ html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:syste
 <div id="pause" class="ui circ">II</div><div id="time" class="ui">00:00</div><div id="score" class="ui">SCORE 0</div>
 <div id="hpn" class="ui">300</div><div id="hp" class="ui bar"><div id="hpf"></div></div>
 <div id="ammon" class="ui">17<small> / 2</small></div><div id="ammo" class="ui"></div>
-<div id="banner" class="ui"><span></span><div></div></div><div id="toast" class="ui"></div><div id="feed" class="ui"></div>
+<div id="banner" class="ui"><span></span><div></div></div><div id="toast" class="ui"></div><div id="gunmsg" class="ui" style="left:50%;bottom:6px;transform:translateX(-50%);font-size:11px;letter-spacing:1px;background:rgba(0,0,0,.6);padding:4px 10px;white-space:nowrap"></div><div id="feed" class="ui"></div>
 <div id="ads" class="ui circ">AIM</div><div id="rel" class="ui circ">&#10227;</div><div id="fire" class="ui circ">FIRE</div>
 <div id="start" class="ov"><h1>AR STRIKE</h1>
 <p>Rotate phone to landscape. Point the camera at people (friends are the enemies). Aim the centre crosshair and press FIRE. Look around for floating magazines to collect.<br>Desktop: drag mouse to look, Space = fire, R = reload.</p>
@@ -63,9 +63,11 @@ import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
    Tune GUN_POS / GUN_ROT / GUN_SCALE until it sits right. */
 const Q=new URLSearchParams(location.search),qn=(k,d)=>Q.has(k)?parseFloat(Q.get(k)):d;
 const CFG={GUN_GLB:'fps_animated_carbine.glb',
- GUN_POS:[qn('gx',0.02),qn('gy',-0.14),qn('gz',-0.30)],GUN_ROT:[0,qn('ry',Math.PI),0],GUN_SCALE:qn('gs',0.0055),MAG_GLB:'',
+ GUN_POS:[qn('gx',0.03),qn('gy',-0.2),qn('gz',-0.5)],      /* landscape */
+ GUN_POS_P:[qn('px',0.02),qn('py',-0.24),qn('pz',-0.62)],  /* portrait (phone upright) */
+ GUN_ROT:[0,qn('ry',Math.PI),0],GUN_SCALE:qn('gs',0.25),MAG_GLB:'',
  /* animation segments (seconds) inside the single 7.4s clip "allanims" */
- ANIM_FIRE:[0,0.33],ANIM_RELOAD:[0.33,4.47],FLASH_POS:[0,0.02,-0.42],
+ ANIM_FIRE:[0,0.33],ANIM_RELOAD:[0.33,4.47],FLASH_POS:[0,0.07,-0.37],
  PLAYER_HP:300,ENEMY_HP:300,MAG_SIZE:17,START_MAGS:2,FIRE_DELAY:160,RELOAD_MS:2600,
  DMG:{head:200,body:175,legs:75},ENEMY_DMG:[10,22],ENEMY_NAMES:['ALPHA','BRAVO','CHARLIE','DELTA','ECHO']};
 
@@ -87,6 +89,8 @@ addEventListener('resize',resize);resize();
 const gun=new THREE.Group(),rig=new THREE.Group();gun.add(rig);camera.add(gun);
 let flash;
 gun.position.set(...CFG.GUN_POS);
+const gp=()=>innerWidth<innerHeight?CFG.GUN_POS_P:CFG.GUN_POS;
+const gm=$('gunmsg');gm.textContent='LOADING GUN 0%';
 let mixer=null,act=null,seg=null,hasAnim=false;
 function playSeg(range,ms){if(!act)return;seg={a:range[0],b:range[1],el:0,k:(range[1]-range[0])/(ms/1000)}}
 if(CFG.GUN_GLB)new GLTFLoader().load(CFG.GUN_GLB,g=>{rig.clear();
@@ -96,8 +100,10 @@ if(CFG.GUN_GLB)new GLTFLoader().load(CFG.GUN_GLB,g=>{rig.clear();
  flash=new THREE.Mesh(new THREE.ConeGeometry(.035,.12,8),new THREE.MeshBasicMaterial({color:0xffc060}));
  flash.rotation.x=-Math.PI/2;flash.position.set(...CFG.FLASH_POS);flash.visible=false;rig.add(flash);
  if(g.animations.length){mixer=new THREE.AnimationMixer(root);act=mixer.clipAction(g.animations[0]);act.play();act.paused=true;act.time=0;mixer.update(0);hasAnim=true}
+ gm.style.display='none'
  console.log('animations:',g.animations.map(c=>c.name+' '+c.duration.toFixed(2)+'s'))},
- undefined,()=>toast('GUN MODEL FAILED TO LOAD'));
+ e=>{if(e.lengthComputable)gm.textContent='LOADING GUN '+Math.round(e.loaded/e.total*100)+'%';else gm.textContent='LOADING GUN '+(e.loaded/1048576).toFixed(1)+' MB'},
+ err=>{gm.textContent='GUN MODEL FAILED: '+CFG.GUN_GLB+' not found / blocked';gm.style.color='#ff6a6a'});
 
 /* ---- audio ---- */
 let ac;const aud=()=>ac||(ac=new (window.AudioContext||window.webkitAudioContext)());
@@ -193,7 +199,7 @@ function tick(now){requestAnimationFrame(tick);const dt=Math.min(.05,(now-(S.las
  // gun animation: sway, recoil, reload dip
  if(mixer&&seg){seg.el+=dt;let t=seg.a+seg.el*seg.k;if(t>=seg.b){t=0;seg=null}act.time=t;mixer.update(0)}
  kick*=.82;rel*=.96;const sw=Math.sin(now/700)*.003;
- gun.position.set(CFG.GUN_POS[0]+sw,CFG.GUN_POS[1]+Math.cos(now/900)*.002-rel*.07,CFG.GUN_POS[2]+kick*.05);
+ const P=gp();gun.position.set(P[0]+sw,P[1]+Math.cos(now/900)*.002-rel*.07,P[2]+kick*.05);
  gun.rotation.x=kick*(hasAnim?.12:.18)-rel*.5;if(flash)flash.visible=now<flashT;
  for(let i=pickups.length-1;i>=0;i--){const p=pickups[i];p.rotation.y+=dt*2;p.position.y=p.userData.y0+Math.sin(now/400+i)*.05;
   v3.copy(p.position).project(camera);
