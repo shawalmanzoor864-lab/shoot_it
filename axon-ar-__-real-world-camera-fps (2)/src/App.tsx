@@ -11,6 +11,9 @@ import {
   Camera,
   Disc,
   Smartphone,
+  Home,
+  Trophy,
+  Crosshair,
 } from 'lucide-react';
 import {
   DamagePopup,
@@ -36,13 +39,22 @@ export default function App() {
   const arGunRef = useRef<ARViewModelRenderer | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
 
-  // Start with loading bar until gun.glb finishes loading, then turn on camera + game screen
+  // Start with fast loading bar until optimized gun.glb finishes loading, then show real-game New Game menu
   const [gameReady, setGameReady] = useState(false);
+  const [screen, setScreen] = useState<'menu' | 'playing'>('menu');
   const [loadProgress, setLoadProgress] = useState(0);
   const [cameraActive, setCameraActive] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
   const [targetingStatus, setTargetingStatus] = useState<TargetingStatus>('LOADING TARGETING...');
+  const [bestScore, setBestScore] = useState<number>(() => {
+    try {
+      const raw = window.localStorage.getItem('axon_ar_best_score');
+      return raw ? Math.max(0, Number.parseInt(raw, 10) || 0) : 0;
+    } catch {
+      return 0;
+    }
+  });
 
   const [targets, setTargets] = useState<TrackedPerson[]>([]);
   const [popups, setPopups] = useState<DamagePopup[]>([]);
@@ -166,7 +178,7 @@ export default function App() {
         } else {
           try {
             const name = await gunRenderer.swapCustomModelUrl(
-              '/models/gun.glb',
+              '/models/gun.glb?v=opt1',
               'M4 Carbine',
               (pct) => {
                 if (!cancelled) {
@@ -200,7 +212,7 @@ export default function App() {
         } else {
           try {
             const bName = await gunRenderer.swapCustomBulletUrl(
-              '/models/bullet.glb',
+              '/models/bullet.glb?v=opt1',
               '5.56 Bullet',
             );
             if (!cancelled) setCustomBulletName(bName);
@@ -279,11 +291,35 @@ export default function App() {
     }
   }, []);
 
-  // Automatically turn on back camera once the gun model finishes loading
+  // Stop camera stream safely when returning to menu
+  const stopCamera = useCallback(() => {
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraActive(false);
+  }, []);
+
+  // Automatically start back camera only when entering active gameplay
   useEffect(() => {
-    if (!gameReady) return;
-    void startCamera('environment');
-  }, [gameReady, startCamera]);
+    if (!gameReady || screen !== 'playing') return;
+    void startCamera(facingRef.current);
+  }, [gameReady, screen, startCamera]);
+
+  // Persist best score locally
+  useEffect(() => {
+    if (score > bestScore) {
+      setBestScore(score);
+      try {
+        window.localStorage.setItem('axon_ar_best_score', String(score));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, [score, bestScore]);
 
   // Stop camera stream on unmount
   useEffect(() => {
@@ -506,6 +542,50 @@ export default function App() {
       }
     }
   }, []);
+
+  const handleNewGame = () => {
+    tacticalAudio.unlock();
+    if (reloadTimeoutRef.current !== null) {
+      window.clearTimeout(reloadTimeoutRef.current);
+      reloadTimeoutRef.current = null;
+    }
+    tacticalAudio.stopReloadAudio();
+    setPlayerHp(PLAYER_MAX_HP);
+    setPlayerDead(false);
+    setPaused(false);
+    setElapsedSec(0);
+    setDamageFlash(0);
+    damageFlashRef.current = 0;
+    setScore(0);
+    setKills(0);
+    setMagAmmo(MAG_SIZE);
+    setReloading(false);
+    setAiming(false);
+    aimingRef.current = false;
+    arGunRef.current?.setAiming(false);
+    arGunRef.current?.setPaused(false);
+    detectorRef.current?.resetTargets();
+    setScreen('playing');
+  };
+
+  const handleReturnToMenu = () => {
+    tacticalAudio.unlock();
+    if (reloadTimeoutRef.current !== null) {
+      window.clearTimeout(reloadTimeoutRef.current);
+      reloadTimeoutRef.current = null;
+    }
+    tacticalAudio.stopReloadAudio();
+    stopCamera();
+    setPaused(false);
+    setPlayerDead(false);
+    setReloading(false);
+    setAiming(false);
+    aimingRef.current = false;
+    arGunRef.current?.setAiming(false);
+    arGunRef.current?.setPaused(false);
+    detectorRef.current?.resetTargets();
+    setScreen('menu');
+  };
 
   const handleRestart = () => {
     tacticalAudio.unlock();
@@ -745,7 +825,7 @@ export default function App() {
       />
 
       {/* 5. Clean Mobile Shooter HUD matching reference layout */}
-      {gameReady && cameraActive && !playerDead && (
+      {gameReady && screen === 'playing' && cameraActive && !playerDead && (
         <div className="pointer-events-none absolute inset-0 z-40">
           {/* Top-Left: Circular Pause + Timer + Score + Vertical Yellow HP Bar */}
           <div className="absolute top-3.5 left-3.5 flex flex-col items-start gap-3">
@@ -889,7 +969,7 @@ export default function App() {
               });
             }}
             aria-label="Aim"
-            className={`font-mono-hud pointer-events-auto absolute bottom-5 left-5 flex h-24 w-24 items-center justify-center rounded-full border-2 text-sm font-bold tracking-widest transition-colors active:scale-95 sm:h-28 sm:w-28 ${
+            className={`font-mono-hud pointer-events-auto absolute bottom-5 left-5 flex h-24 w-24 touch-manipulation items-center justify-center rounded-full border-2 text-sm font-bold tracking-widest transition-colors active:scale-95 sm:h-28 sm:w-28 ${
               aiming
                 ? 'border-amber-300 bg-amber-500/35 text-amber-100'
                 : 'border-white/85 bg-black/25 text-white active:bg-white/20'
@@ -904,7 +984,7 @@ export default function App() {
               type="button"
               onClick={handleReload}
               aria-label="Reload"
-              className={`flex h-14 w-14 items-center justify-center rounded-full border-2 transition-colors active:scale-95 sm:h-16 sm:w-16 ${
+              className={`flex h-14 w-14 touch-manipulation items-center justify-center rounded-full border-2 transition-colors active:scale-95 sm:h-16 sm:w-16 ${
                 reloading
                   ? 'border-amber-300 bg-amber-500/30 text-amber-200'
                   : 'border-white/85 bg-black/25 text-white active:bg-white/20'
@@ -919,7 +999,7 @@ export default function App() {
                 handleFire();
               }}
               aria-label="Fire"
-              className="font-mono-hud flex h-28 w-28 items-center justify-center rounded-full border-2 border-white/90 bg-black/25 text-base font-bold tracking-widest text-white active:scale-95 active:border-red-300 active:bg-red-500/40 sm:h-32 sm:w-32"
+              className="font-mono-hud flex h-28 w-28 touch-manipulation items-center justify-center rounded-full border-2 border-white/90 bg-black/25 text-base font-bold tracking-widest text-white active:scale-95 active:border-red-300 active:bg-red-500/40 sm:h-32 sm:w-32"
             >
               FIRE
             </button>
@@ -928,7 +1008,7 @@ export default function App() {
       )}
 
       {/* 5b. Clean Pause Menu (keeps live gameplay HUD uncluttered) */}
-      {cameraActive && !playerDead && paused && (
+      {screen === 'playing' && cameraActive && !playerDead && paused && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/65 p-5">
           <div className="w-full max-w-xs rounded-2xl border border-white/20 bg-neutral-950/95 p-5 text-center shadow-2xl">
             <div className="font-mono-hud text-sm font-bold tracking-widest text-white">PAUSED</div>
@@ -997,6 +1077,14 @@ export default function App() {
                 <RotateCcw className="h-3.5 w-3.5" />
                 Restart
               </button>
+              <button
+                type="button"
+                onClick={handleReturnToMenu}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-medium text-neutral-300 active:bg-white/15"
+              >
+                <Home className="h-3.5 w-3.5" />
+                Main Menu
+              </button>
             </div>
           </div>
         </div>
@@ -1033,15 +1121,86 @@ export default function App() {
         </div>
       )}
 
-      {/* 6b. Minimal Camera Permission Prompt (only shown after loading if browser requires tap) */}
-      {gameReady && !cameraActive && (
+      {/* 6a-2. Real-Game Main Menu / New Game Lobby (live 3D gun rendered behind scrim) */}
+      {gameReady && screen === 'menu' && (
+        <div
+          className="absolute inset-0 z-40 flex flex-col justify-between p-6 sm:p-10"
+          style={{
+            background:
+              'linear-gradient(100deg, rgba(8,9,11,0.92) 0%, rgba(8,9,11,0.72) 48%, rgba(8,9,11,0.28) 100%)',
+          }}
+        >
+          {/* Top bar: subtle best score & compact utility controls */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-semibold tracking-widest text-amber-300">
+              {bestScore > 0 && (
+                <span className="font-mono-hud inline-flex items-center gap-1.5 rounded-lg border border-amber-400/25 bg-black/50 px-3 py-1.5">
+                  <Trophy className="h-3.5 w-3.5" />
+                  BEST {bestScore}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={toggleMute}
+                aria-label={muted ? 'Unmute' : 'Mute'}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white active:scale-95 active:bg-white/15"
+              >
+                {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setFacingMode((m) => (m === 'environment' ? 'user' : 'environment'))
+                }
+                aria-label="Toggle Camera"
+                title={facingMode === 'environment' ? 'Back Camera' : 'Front Camera'}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white active:scale-95 active:bg-white/15"
+              >
+                <SwitchCamera className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          {/* Center-left hero title & NEW GAME CTA */}
+          <div className="my-auto max-w-sm">
+            <div className="font-mono-hud flex items-center gap-2 text-[11px] font-bold tracking-[0.26em] text-amber-400">
+              <Crosshair className="h-3.5 w-3.5" />
+              TACTICAL AR SHOOTER
+            </div>
+            <h1 className="font-display mt-2 text-5xl font-bold tracking-wider text-white sm:text-6xl">
+              AXON-AR
+            </h1>
+            <div className="mt-7 flex flex-col gap-3">
+              <button
+                type="button"
+                onClick={handleNewGame}
+                className="font-display inline-flex w-full max-w-[240px] touch-manipulation items-center justify-center gap-3 rounded-xl bg-amber-400 px-7 py-4 text-lg font-bold tracking-[0.16em] text-neutral-950 shadow-lg shadow-amber-500/20 active:scale-95 active:bg-amber-300"
+              >
+                <Play className="h-5 w-5 fill-current" />
+                NEW GAME
+              </button>
+            </div>
+          </div>
+
+          {/* Bottom spacer for balanced framing above the 3D weapon */}
+          <div className="flex items-center justify-between text-[11px] font-medium tracking-wider text-white/45">
+            <span>{facingMode === 'environment' ? 'BACK CAM READY' : 'FRONT CAM READY'}</span>
+            <span>{customModelName ?? 'M4 CARBINE'}</span>
+          </div>
+        </div>
+      )}
+
+      {/* 6b. Minimal Camera Permission Prompt (only shown after tapping New Game if browser requires tap) */}
+      {gameReady && screen === 'playing' && !cameraActive && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-black/80 p-5">
           <div className="w-full max-w-xs rounded-xl border border-white/10 bg-neutral-900 p-5 text-center shadow-2xl">
             <div className="font-mono-hud text-[10px] font-bold text-amber-400">
               {targetingStatus}
             </div>
             <p className="mt-2 text-xs text-neutral-300">
-              {cameraError ?? 'Starting back camera...'}
+              {cameraError ?? 'Starting camera...'}
             </p>
             <button
               type="button"
@@ -1049,14 +1208,21 @@ export default function App() {
               className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-bold text-neutral-950 active:scale-95"
             >
               <Camera className="h-4 w-4" />
-              Enable Back Camera
+              Enable Camera
+            </button>
+            <button
+              type="button"
+              onClick={handleReturnToMenu}
+              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-medium text-neutral-300 active:bg-white/15"
+            >
+              Main Menu
             </button>
           </div>
         </div>
       )}
 
       {/* 7. Player Defeated Overlay */}
-      {playerDead && (
+      {screen === 'playing' && playerDead && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-red-950/80 p-5">
           <div className="w-full max-w-xs rounded-xl border border-red-500/40 bg-neutral-950/95 p-5 text-center shadow-2xl">
             <div className="font-mono-hud text-xs font-bold text-red-400">SIGNAL LOST</div>
@@ -1070,6 +1236,14 @@ export default function App() {
             >
               <RotateCcw className="h-4 w-4" />
               Play Again
+            </button>
+            <button
+              type="button"
+              onClick={handleReturnToMenu}
+              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-lg border border-white/15 bg-white/5 px-4 py-2 text-xs font-medium text-neutral-300 active:bg-white/15"
+            >
+              <Home className="h-3.5 w-3.5" />
+              Main Menu
             </button>
           </div>
         </div>

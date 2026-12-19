@@ -62,8 +62,11 @@ export class WeaponViewModel {
   private recoilRoll = 0;
   private slideKick = 0;
   private muzzleTimer = 0;
+  private muzzleStartMs = 0;
   private readonly muzzleDuration = 0.095;
   private muzzleBaseScale = 1.0;
+  private fireStartMs = 0;
+  private readonly fireAnimFallbackSec = 0.24;
   private swayX = 0;
   private swayY = 0;
   private freeAimYaw = 0;
@@ -602,6 +605,8 @@ export class WeaponViewModel {
     this.recoilPitch = 0.22;
     this.recoilRoll = (Math.random() - 0.5) * 0.06;
     this.slideKick = 0.038;
+    const nowMs = performance.now();
+    this.muzzleStartMs = nowMs;
     this.muzzleTimer = this.muzzleDuration;
     this.muzzleBaseScale = 0.88 + Math.random() * 0.36;
     this.muzzleFlashGroup.visible = true;
@@ -619,8 +624,11 @@ export class WeaponViewModel {
       this.customReloadAction?.stop();
       this.customFireAction.reset();
       this.customFireAction.setEffectiveWeight(1);
-      this.customFireAction.paused = false;
+      this.customFireAction.paused = true;
+      this.customFireAction.time = 0;
       this.customFireAction.play();
+      this.customMixer?.update(0);
+      this.fireStartMs = nowMs;
       this.customAnimState = 'fire';
     }
   }
@@ -637,11 +645,24 @@ export class WeaponViewModel {
 
   public update(input: ViewModelInput): void {
     const { dt, aiming, reloading, reloadProgress } = input;
+    const nowMs = performance.now();
 
     if (this.customMixer) {
       if (this.customAnimState === 'fire') {
-        this.customMixer.update(dt);
-        if (!this.customFireAction || !this.customFireAction.isRunning()) {
+        if (this.customFireAction) {
+          const clipDur = Math.max(
+            0.05,
+            this.customFireAction.getClip().duration || this.fireAnimFallbackSec,
+          );
+          const elapsedSec = Math.max(0, (nowMs - this.fireStartMs) / 1000);
+          if (elapsedSec >= clipDur) {
+            this.applyCustomIdlePose();
+          } else {
+            this.customFireAction.paused = true;
+            this.customFireAction.time = elapsedSec;
+            this.customMixer.update(0);
+          }
+        } else {
           this.applyCustomIdlePose();
         }
       } else if (this.customAnimState === 'reload') {
@@ -657,14 +678,17 @@ export class WeaponViewModel {
       }
     }
 
-    // Muzzle flash smooth burst decay
+    // Muzzle flash wall-clock burst decay (crisp on both 15fps mobile and 60fps laptop)
     if (this.muzzleTimer > 0) {
-      this.muzzleTimer -= dt;
-      if (this.muzzleTimer <= 0) {
+      const flashElapsedSec = Math.max(0, (nowMs - this.muzzleStartMs) / 1000);
+      const remaining = this.muzzleDuration - flashElapsedSec;
+      this.muzzleTimer = remaining;
+      if (remaining <= 0) {
+        this.muzzleTimer = 0;
         this.muzzleFlashGroup.visible = false;
         this.muzzleLight.intensity = 0;
       } else {
-        const life = this.muzzleTimer / this.muzzleDuration;
+        const life = remaining / this.muzzleDuration;
         const easeOut = Math.pow(life, 0.75);
         const s = this.muzzleBaseScale * (0.72 + 0.38 * easeOut);
         this.muzzleFlashGroup.scale.setScalar(s);
