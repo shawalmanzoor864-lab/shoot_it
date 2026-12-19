@@ -14,8 +14,10 @@ import {
   Home,
   Trophy,
   Crosshair,
+  Maximize,
+  Minimize,
 } from 'lucide-react';
-import {
+import type {
   DamagePopup,
   PersonDetectorTracker,
   TargetingStatus,
@@ -73,6 +75,7 @@ export default function App() {
   const [elapsedSec, setElapsedSec] = useState(0);
   const [hitMarker, setHitMarker] = useState<'none' | 'hit' | 'kill'>('none');
   const [muted, setMuted] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const [customModelName, setCustomModelName] = useState<string | null>(null);
   const [customBulletName, setCustomBulletName] = useState<string | null>(null);
   const [aimPoint, setAimPoint] = useState<{ x: number; y: number; locked: boolean }>({
@@ -241,16 +244,85 @@ export default function App() {
     };
   }, []);
 
-  // Initialize GPU-first -> CPU-fallback Person Detector once
+  // Track browser fullscreen state
   useEffect(() => {
-    const detector = new PersonDetectorTracker();
-    detectorRef.current = detector;
-    void detector.init((status) => {
-      setTargetingStatus(status);
-    });
-
+    const onFsChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    document.addEventListener('webkitfullscreenchange', onFsChange);
     return () => {
-      detector.dispose();
+      document.removeEventListener('fullscreenchange', onFsChange);
+      document.removeEventListener('webkitfullscreenchange', onFsChange);
+    };
+  }, []);
+
+  const enterFullscreen = useCallback(async () => {
+    try {
+      const el = document.documentElement as HTMLElement & {
+        webkitRequestFullscreen?: () => Promise<void> | void;
+      };
+      if (!document.fullscreenElement) {
+        if (el.requestFullscreen) {
+          await el.requestFullscreen();
+        } else if (el.webkitRequestFullscreen) {
+          await el.webkitRequestFullscreen();
+        }
+      }
+      const orient = window.screen.orientation as ScreenOrientation & {
+        lock?: (mode: string) => Promise<void>;
+      };
+      if (orient?.lock) {
+        await orient.lock('landscape').catch(() => {});
+      }
+    } catch {
+      // ignore if browser blocks fullscreen/orientation lock
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(async () => {
+    try {
+      const doc = document as Document & {
+        webkitFullscreenElement?: Element | null;
+        webkitExitFullscreen?: () => Promise<void> | void;
+      };
+      if (document.fullscreenElement || doc.webkitFullscreenElement) {
+        if (document.exitFullscreen) {
+          await document.exitFullscreen();
+        } else if (doc.webkitExitFullscreen) {
+          await doc.webkitExitFullscreen();
+        }
+      } else {
+        await enterFullscreen();
+      }
+    } catch {
+      // ignore fullscreen errors
+    }
+  }, [enterFullscreen]);
+
+  // Lazy-load TensorFlow.js Person Detector only after the player enters gameplay
+  // so initial load, Loading screen, and New Game menu stay ultra-fast on mobile.
+  useEffect(() => {
+    if (screen !== 'playing' || detectorRef.current) return;
+    let cancelled = false;
+    void (async () => {
+      const { PersonDetectorTracker: DetectorClass } = await import('./ar/PersonDetector');
+      if (cancelled) return;
+      const detector = new DetectorClass();
+      detectorRef.current = detector;
+      await detector.init((status) => {
+        if (!cancelled) setTargetingStatus(status);
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [screen]);
+
+  useEffect(() => {
+    return () => {
+      detectorRef.current?.dispose();
       detectorRef.current = null;
     };
   }, []);
@@ -545,6 +617,7 @@ export default function App() {
 
   const handleNewGame = () => {
     tacticalAudio.unlock();
+    void enterFullscreen();
     if (reloadTimeoutRef.current !== null) {
       window.clearTimeout(reloadTimeoutRef.current);
       reloadTimeoutRef.current = null;
@@ -672,7 +745,7 @@ export default function App() {
   const hpPct = Math.max(0, Math.min(100, (playerHp / PLAYER_MAX_HP) * 100));
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-black text-white select-none">
+    <div className="fixed inset-0 h-dvh w-full overflow-hidden bg-black text-white select-none">
       {/* 1. Live Back Camera Video */}
       <video
         ref={videoRef}
@@ -828,7 +901,7 @@ export default function App() {
       {gameReady && screen === 'playing' && cameraActive && !playerDead && (
         <div className="pointer-events-none absolute inset-0 z-40">
           {/* Top-Left: Circular Pause + Timer + Score + Vertical Yellow HP Bar */}
-          <div className="absolute top-3.5 left-3.5 flex flex-col items-start gap-3">
+          <div className="safe-top-hud absolute left-3.5 flex flex-col items-start gap-2.5 sm:gap-3">
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -879,7 +952,7 @@ export default function App() {
           </div>
 
           {/* Top-Right: Ammo Readout + Vertical Stacked Ammo Bar */}
-          <div className="absolute top-3.5 right-4 flex flex-col items-end gap-1.5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
+          <div className="safe-top-hud absolute right-4 flex flex-col items-end gap-1.5 drop-shadow-[0_1px_3px_rgba(0,0,0,0.95)]">
             <div className="font-mono-hud flex items-baseline gap-1 leading-none">
               <span
                 className={`text-2xl font-bold ${
@@ -957,7 +1030,7 @@ export default function App() {
             )}
           </div>
 
-          {/* Bottom-Left: Large Circular AIM Button */}
+          {/* Bottom-Left: Circular AIM Button (raised inside mobile safe area) */}
           <button
             type="button"
             onClick={() => {
@@ -969,7 +1042,7 @@ export default function App() {
               });
             }}
             aria-label="Aim"
-            className={`font-mono-hud pointer-events-auto absolute bottom-5 left-5 flex h-24 w-24 touch-manipulation items-center justify-center rounded-full border-2 text-sm font-bold tracking-widest transition-colors active:scale-95 sm:h-28 sm:w-28 ${
+            className={`font-mono-hud safe-bottom-controls pointer-events-auto absolute left-4 flex h-20 w-20 touch-manipulation items-center justify-center rounded-full border-2 text-xs font-bold tracking-widest transition-colors active:scale-95 sm:left-6 sm:h-24 sm:w-24 sm:text-sm ${
               aiming
                 ? 'border-amber-300 bg-amber-500/35 text-amber-100'
                 : 'border-white/85 bg-black/25 text-white active:bg-white/20'
@@ -978,19 +1051,19 @@ export default function App() {
             AIM
           </button>
 
-          {/* Bottom-Right: Reload Circle Directly Above Large Circular FIRE Button */}
-          <div className="pointer-events-auto absolute right-5 bottom-5 flex flex-col items-center gap-4">
+          {/* Bottom-Right: Reload Circle Directly Above FIRE Button (raised inside mobile safe area) */}
+          <div className="safe-bottom-controls pointer-events-auto absolute right-4 flex flex-col items-center gap-3 sm:right-6 sm:gap-4">
             <button
               type="button"
               onClick={handleReload}
               aria-label="Reload"
-              className={`flex h-14 w-14 touch-manipulation items-center justify-center rounded-full border-2 transition-colors active:scale-95 sm:h-16 sm:w-16 ${
+              className={`flex h-12 w-12 touch-manipulation items-center justify-center rounded-full border-2 transition-colors active:scale-95 sm:h-14 sm:w-14 ${
                 reloading
                   ? 'border-amber-300 bg-amber-500/30 text-amber-200'
                   : 'border-white/85 bg-black/25 text-white active:bg-white/20'
               }`}
             >
-              <RotateCw className={`h-6 w-6 ${reloading ? 'animate-spin' : ''}`} />
+              <RotateCw className={`h-5 w-5 sm:h-6 sm:w-6 ${reloading ? 'animate-spin' : ''}`} />
             </button>
             <button
               type="button"
@@ -999,7 +1072,7 @@ export default function App() {
                 handleFire();
               }}
               aria-label="Fire"
-              className="font-mono-hud flex h-28 w-28 touch-manipulation items-center justify-center rounded-full border-2 border-white/90 bg-black/25 text-base font-bold tracking-widest text-white active:scale-95 active:border-red-300 active:bg-red-500/40 sm:h-32 sm:w-32"
+              className="font-mono-hud flex h-24 w-24 touch-manipulation items-center justify-center rounded-full border-2 border-white/90 bg-black/25 text-sm font-bold tracking-widest text-white active:scale-95 active:border-red-300 active:bg-red-500/40 sm:h-28 sm:w-28 sm:text-base"
             >
               FIRE
             </button>
@@ -1069,6 +1142,14 @@ export default function App() {
                   Rotate Gun 90°
                 </button>
               )}
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-white/15 bg-white/5 px-4 py-2 text-xs font-medium text-white active:bg-white/15"
+              >
+                {isFullscreen ? <Minimize className="h-3.5 w-3.5" /> : <Maximize className="h-3.5 w-3.5" />}
+                {isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+              </button>
               <button
                 type="button"
                 onClick={handleRestart}
@@ -1141,6 +1222,15 @@ export default function App() {
               )}
             </div>
             <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                aria-label={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                title={isFullscreen ? 'Exit Fullscreen' : 'Fullscreen'}
+                className="flex h-10 w-10 items-center justify-center rounded-full border border-white/20 bg-black/45 text-white active:scale-95 active:bg-white/15"
+              >
+                {isFullscreen ? <Minimize className="h-4 w-4" /> : <Maximize className="h-4 w-4" />}
+              </button>
               <button
                 type="button"
                 onClick={toggleMute}
