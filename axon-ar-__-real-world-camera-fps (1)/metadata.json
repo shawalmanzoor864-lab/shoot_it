@@ -1,0 +1,6 @@
+{
+  "name": "AXON-AR // Real-World Camera FPS",
+  "description": "Mobile AR first-person shooter using back camera person detection, GPU/CPU AI tracking, hitzone damage, and 3D hand-with-gun viewmodel.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
