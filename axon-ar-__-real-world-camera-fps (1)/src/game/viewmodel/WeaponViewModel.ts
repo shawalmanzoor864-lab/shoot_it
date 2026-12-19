@@ -489,7 +489,7 @@ export class WeaponViewModel {
     model.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         child.castShadow = false;
-        child.receiveShadow = true;
+        child.receiveShadow = false;
       }
     });
 
@@ -639,6 +639,35 @@ export class WeaponViewModel {
     return this.flashlightOn;
   }
 
+  public removeFlashlightForAR(): void {
+    this.flashlightOn = false;
+    this.flashlight.intensity = 0;
+    this.weaponPivot.remove(this.flashlight);
+    this.weaponPivot.remove(this.flashlightTarget);
+  }
+
+  public isAnimating(
+    aiming: boolean,
+    reloading: boolean,
+    targetYaw = 0,
+    targetPitch = 0,
+    targetShiftX = 0,
+  ): boolean {
+    const adsTarget = aiming && !reloading ? 1 : 0;
+    if (this.customAnimState !== 'idle') return true;
+    if (reloading) return true;
+    if (this.muzzleTimer > 0) return true;
+    if (Math.abs(this.recoilZ) > 0.0004) return true;
+    if (Math.abs(this.recoilPitch) > 0.0004) return true;
+    if (Math.abs(this.recoilRoll) > 0.0004) return true;
+    if (Math.abs(this.slideKick) > 0.0004) return true;
+    if (Math.abs(this.adsBlend - adsTarget) > 0.002) return true;
+    if (Math.abs(this.currentAimYaw - targetYaw) > 0.0008) return true;
+    if (Math.abs(this.currentAimPitch - targetPitch) > 0.0008) return true;
+    if (Math.abs(this.currentAimShiftX - targetShiftX) > 0.0004) return true;
+    return false;
+  }
+
   public getMuzzleWorldPosition(target: THREE.Vector3): THREE.Vector3 {
     return this.muzzleAnchor.getWorldPosition(target);
   }
@@ -698,8 +727,10 @@ export class WeaponViewModel {
       }
     }
 
-    // Smooth ADS blend
-    this.adsBlend = THREE.MathUtils.damp(this.adsBlend, aiming && !reloading ? 1 : 0, 14, dt);
+    // Smooth ADS blend (snap residual to stop idle redraws)
+    const adsTarget = aiming && !reloading ? 1 : 0;
+    this.adsBlend = THREE.MathUtils.damp(this.adsBlend, adsTarget, 14, dt);
+    if (Math.abs(this.adsBlend - adsTarget) < 0.0015) this.adsBlend = adsTarget;
 
     // Zero continuous idle/gyro gun movement — only crisp recoil on fire
     this.freeAimYaw = 0;
@@ -707,11 +738,15 @@ export class WeaponViewModel {
     this.swayX = 0;
     this.swayY = 0;
 
-    // Spring-like recoil recovery
+    // Spring-like recoil recovery (snap tiny residuals to 0)
     this.recoilZ = THREE.MathUtils.damp(this.recoilZ, 0, 16, dt);
     this.recoilPitch = THREE.MathUtils.damp(this.recoilPitch, 0, 14, dt);
     this.recoilRoll = THREE.MathUtils.damp(this.recoilRoll, 0, 14, dt);
     this.slideKick = THREE.MathUtils.damp(this.slideKick, 0, 28, dt);
+    if (Math.abs(this.recoilZ) < 0.0003) this.recoilZ = 0;
+    if (Math.abs(this.recoilPitch) < 0.0003) this.recoilPitch = 0;
+    if (Math.abs(this.recoilRoll) < 0.0003) this.recoilRoll = 0;
+    if (Math.abs(this.slideKick) < 0.0003) this.slideKick = 0;
 
     // Procedural slide blowback
     this.slideGroup.position.z = -0.046 + this.slideKick;
@@ -773,6 +808,15 @@ export class WeaponViewModel {
     this.currentAimYaw = THREE.MathUtils.damp(this.currentAimYaw, desiredAimYaw, 13, dt);
     this.currentAimPitch = THREE.MathUtils.damp(this.currentAimPitch, desiredAimPitch, 13, dt);
     this.currentAimShiftX = THREE.MathUtils.damp(this.currentAimShiftX, desiredAimShiftX, 11, dt);
+    if (Math.abs(this.currentAimYaw - desiredAimYaw) < 0.0006) {
+      this.currentAimYaw = desiredAimYaw;
+    }
+    if (Math.abs(this.currentAimPitch - desiredAimPitch) < 0.0006) {
+      this.currentAimPitch = desiredAimPitch;
+    }
+    if (Math.abs(this.currentAimShiftX - desiredAimShiftX) < 0.0003) {
+      this.currentAimShiftX = desiredAimShiftX;
+    }
 
     this.weaponPivot.position.set(
       targetX + this.currentAimShiftX * (1 - this.adsBlend * 0.5),

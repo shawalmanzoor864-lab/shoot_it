@@ -98,6 +98,14 @@ export class CombatEffects {
     this.gltfLoader.setDRACOLoader(draco);
   }
 
+  public hasActiveEffects(): boolean {
+    return (
+      this.projectiles.length > 0 ||
+      this.particles.length > 0 ||
+      this.tracers.length > 0
+    );
+  }
+
   public async loadCustomBulletFromUrl(url: string, name = 'bullet.glb'): Promise<string> {
     const res = await fetch(url);
     if (!res.ok) throw new Error('Failed to fetch bullet model');

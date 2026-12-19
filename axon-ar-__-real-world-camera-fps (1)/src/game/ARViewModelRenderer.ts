@@ -17,6 +17,8 @@ const _targetWorld = new THREE.Vector3();
 /**
  * Renders the 3D Hand + Gun ViewModel (and flying 3D bullets / casings)
  * on a transparent WebGL canvas over the live mobile camera.
+ * Uses true render-on-demand ("render only when in motion") so the mobile GPU
+ * stays cool, unthrottled, and instantly responsive the moment you fire.
  */
 export class ARViewModelRenderer {
   private container: HTMLElement;
@@ -26,10 +28,12 @@ export class ARViewModelRenderer {
   private viewModel: WeaponViewModel;
   private combatFx: CombatEffects;
   private isSoftwareGl: boolean;
+  private isMobile: boolean;
 
   private clock = new THREE.Clock();
   private frameId = 0;
   private disposed = false;
+  private dirty = true;
 
   private aiming = false;
   private paused = false;
@@ -48,18 +52,21 @@ export class ARViewModelRenderer {
   constructor(container: HTMLElement) {
     this.container = container;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobile =
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || window.innerWidth <= 960;
 
     this.renderer = new THREE.WebGLRenderer({
       alpha: true,
-      antialias: !this.isSoftwareGl,
+      antialias: !this.isSoftwareGl && !this.isMobile,
       powerPreference: 'high-performance',
     });
     this.renderer.setClearColor(0x000000, 0);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
-    // Cap DPR at 1.5 to keep edges crisp while slashing mobile GPU fill-rate by ~44%
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+    // Mobile DPR capped at 1.25 for cool, instant GPU response without visible blur
+    const maxDpr = this.isMobile ? 1.25 : 1.5;
+    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, maxDpr));
 
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
@@ -92,8 +99,8 @@ export class ARViewModelRenderer {
     this.scene.add(rimLight);
 
     this.viewModel = new WeaponViewModel(this.camera);
-    this.viewModel.flashlightOn = false;
-    this.viewModel.flashlight.intensity = 0;
+    // Remove unused SpotLight shader branch on every PBR fragment in AR mode
+    this.viewModel.removeFlashlightForAR();
 
     this.combatFx = new CombatEffects();
     this.scene.add(this.combatFx.group);
@@ -123,6 +130,7 @@ export class ARViewModelRenderer {
     }
     this.camera.fov = this.aiming ? this.baseFov - 14 : this.baseFov;
     this.camera.updateProjectionMatrix();
+    this.dirty = true;
   }
 
   private handleResize = (): void => {
@@ -131,6 +139,28 @@ export class ARViewModelRenderer {
     this.renderer.setSize(w, h);
     this.applyResponsiveFraming(w, h);
   };
+
+  private computeAutoAim(): { yaw: number; pitch: number; shiftX: number } {
+    if (!this.autoAimActive) return { yaw: 0, pitch: 0, shiftX: 0 };
+    const ndcX = this.autoAimNormX * 2 - 1;
+    const ndcY = 1 - this.autoAimNormY * 2;
+    const tanHalfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
+    const tanHalfH = tanHalfV * this.camera.aspect;
+    const targetDist = 2.6;
+    const worldX = ndcX * tanHalfH * targetDist;
+    const worldY = ndcY * tanHalfV * targetDist;
+    const gunOriginX = 0.05;
+    const gunOriginY = -0.11;
+    const dx = worldX - gunOriginX;
+    const dy = worldY - gunOriginY;
+    const dz = -targetDist;
+
+    return {
+      yaw: THREE.MathUtils.clamp(-Math.atan2(dx, -dz), -0.68, 0.68),
+      pitch: THREE.MathUtils.clamp(Math.atan2(dy, Math.hypot(dx, -dz)), -0.52, 0.52),
+      shiftX: THREE.MathUtils.clamp(ndcX * 0.045, -0.045, 0.045),
+    };
+  }
 
   public triggerFire(aimNormX = 0.5, aimNormY = 0.5): void {
     this.viewModel.triggerFire();
@@ -160,6 +190,12 @@ export class ARViewModelRenderer {
     );
     _bulletDir.subVectors(_targetWorld, _muzzleWorld).normalize();
     this.combatFx.spawnProjectileBullet(_muzzleWorld, _bulletDir);
+
+    this.dirty = true;
+    // Draw frame 0 immediately on tap so muzzle flash & kick stay locked to gunshot audio
+    if (!this.paused && !this.disposed && !this.isSoftwareGl) {
+      this.stepAndRender(0);
+    }
   }
 
   public setReloadCueCallback(cb: ((cue: 0 | 1 | 2) => void) | null): void {
@@ -172,28 +208,41 @@ export class ARViewModelRenderer {
     this.reloadDuration = Math.max(0.4, durationSec);
     this.reloadCueMask = 0;
     this.aiming = false;
+    this.dirty = true;
     this.viewModel.startReloadAnimation(this.reloadDuration);
   }
 
   public setAiming(aim: boolean): void {
+    if (this.aiming === aim) return;
     this.aiming = aim;
+    this.dirty = true;
   }
 
   public setPaused(paused: boolean): void {
     this.paused = paused;
     if (!paused) {
       this.clock.getDelta();
+      this.dirty = true;
     }
   }
 
   public setAutoAim(normX: number, normY: number, active: boolean): void {
+    if (
+      this.autoAimActive === active &&
+      Math.abs(this.autoAimNormX - normX) < 0.0008 &&
+      Math.abs(this.autoAimNormY - normY) < 0.0008
+    ) {
+      return;
+    }
     this.autoAimNormX = normX;
     this.autoAimNormY = normY;
     this.autoAimActive = active;
+    this.dirty = true;
   }
 
   public async swapCustomModelFile(file: File): Promise<{ name: string; buffer: ArrayBuffer }> {
     const buffer = await this.viewModel.loadCustomModelFromFile(file);
+    this.dirty = true;
     return { name: file.name, buffer };
   }
 
@@ -203,6 +252,7 @@ export class ARViewModelRenderer {
     yawDeg?: number,
   ): Promise<string> {
     await this.viewModel.loadCustomModelFromBuffer(buffer, name, yawDeg);
+    this.dirty = true;
     return name;
   }
 
@@ -212,11 +262,14 @@ export class ARViewModelRenderer {
     onProgress?: (pct: number) => void,
   ): Promise<string> {
     await this.viewModel.loadCustomModelFromUrl(url, label, onProgress);
+    this.dirty = true;
     return label;
   }
 
   public rotateCustomModel90(): number {
-    return this.viewModel.rotateCustomModel90();
+    const deg = this.viewModel.rotateCustomModel90();
+    this.dirty = true;
+    return deg;
   }
 
   public async swapCustomBulletFile(file: File): Promise<{ name: string; buffer: ArrayBuffer }> {
@@ -233,10 +286,95 @@ export class ARViewModelRenderer {
 
   public resetToProceduralModel(): void {
     this.viewModel.resetToProceduralModel();
+    this.dirty = true;
   }
 
   public getCustomModelName(): string | null {
     return this.viewModel.customModelName;
+  }
+
+  private stepAndRender(dt: number): void {
+    const elapsed = this.clock.elapsedTime;
+    let reloadProgress = 0;
+
+    if (this.reloading) {
+      const elapsedSec = Math.max(0, (performance.now() - this.reloadStartMs) / 1000);
+      reloadProgress = Math.min(1, elapsedSec / this.reloadDuration);
+
+      // Fire each reload sound click on the exact rendered animation frame (never drifts)
+      if ((this.reloadCueMask & 1) === 0 && reloadProgress >= 0.22) {
+        this.reloadCueMask |= 1;
+        this.onReloadCue?.(0);
+      }
+      if ((this.reloadCueMask & 2) === 0 && reloadProgress >= 0.56) {
+        this.reloadCueMask |= 2;
+        this.onReloadCue?.(1);
+      }
+      if ((this.reloadCueMask & 4) === 0 && reloadProgress >= 0.74) {
+        this.reloadCueMask |= 4;
+        this.onReloadCue?.(2);
+      }
+
+      if (reloadProgress >= 1) {
+        this.reloading = false;
+        reloadProgress = 0;
+      }
+    }
+
+    const targetFov = this.aiming ? this.baseFov - 14 : this.baseFov;
+    const auto = this.computeAutoAim();
+
+    // True render-on-demand: skip WebGL render completely when nothing is moving!
+    const hasCamMotion =
+      Math.abs(this.camRecoilPitch) > 0.0004 ||
+      Math.abs(this.camRecoilYaw) > 0.0004 ||
+      Math.abs(this.camera.fov - targetFov) > 0.05;
+    const hasModelMotion = this.viewModel.isAnimating(
+      this.aiming,
+      this.reloading,
+      auto.yaw,
+      auto.pitch,
+      auto.shiftX,
+    );
+    const hasFx = this.combatFx.hasActiveEffects();
+
+    if (!this.dirty && !hasCamMotion && !hasModelMotion && !hasFx) {
+      return;
+    }
+
+    this.camRecoilPitch = THREE.MathUtils.damp(this.camRecoilPitch, 0, 14, dt);
+    this.camRecoilYaw = THREE.MathUtils.damp(this.camRecoilYaw, 0, 14, dt);
+    if (Math.abs(this.camRecoilPitch) < 0.0003) this.camRecoilPitch = 0;
+    if (Math.abs(this.camRecoilYaw) < 0.0003) this.camRecoilYaw = 0;
+    this.camera.rotation.set(this.camRecoilPitch, this.camRecoilYaw, 0);
+
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
+      this.camera.updateProjectionMatrix();
+    } else if (this.camera.fov !== targetFov) {
+      this.camera.fov = targetFov;
+      this.camera.updateProjectionMatrix();
+    }
+
+    this.viewModel.update({
+      dt,
+      elapsed,
+      moveSpeedNorm: 0,
+      sprinting: false,
+      crouching: false,
+      aiming: this.aiming,
+      reloading: this.reloading,
+      reloadProgress,
+      lookDeltaX: 0,
+      lookDeltaY: 0,
+      autoAimYaw: auto.yaw,
+      autoAimPitch: auto.pitch,
+      autoAimShiftX: auto.shiftX,
+    });
+
+    this.combatFx.update(dt);
+    this.renderer.render(this.scene, this.camera);
+    this.dirty = false;
   }
 
   private startLoop(): void {
@@ -250,84 +388,10 @@ export class ARViewModelRenderer {
         }
         return;
       }
-      const dt = Math.min(this.clock.getDelta(), 0.05);
-      const elapsed = this.clock.elapsedTime;
 
-      let reloadProgress = 0;
-      if (this.reloading) {
-        const elapsedSec = Math.max(0, (performance.now() - this.reloadStartMs) / 1000);
-        reloadProgress = Math.min(1, elapsedSec / this.reloadDuration);
-
-        // Fire each reload sound click on the exact rendered animation frame (never drifts)
-        if ((this.reloadCueMask & 1) === 0 && reloadProgress >= 0.22) {
-          this.reloadCueMask |= 1;
-          this.onReloadCue?.(0);
-        }
-        if ((this.reloadCueMask & 2) === 0 && reloadProgress >= 0.56) {
-          this.reloadCueMask |= 2;
-          this.onReloadCue?.(1);
-        }
-        if ((this.reloadCueMask & 4) === 0 && reloadProgress >= 0.74) {
-          this.reloadCueMask |= 4;
-          this.onReloadCue?.(2);
-        }
-
-        if (reloadProgress >= 1) {
-          this.reloading = false;
-          reloadProgress = 0;
-        }
-      }
-
-      this.camRecoilPitch = THREE.MathUtils.damp(this.camRecoilPitch, 0, 14, dt);
-      this.camRecoilYaw = THREE.MathUtils.damp(this.camRecoilYaw, 0, 14, dt);
-      this.camera.rotation.set(this.camRecoilPitch, this.camRecoilYaw, 0);
-
-      const targetFov = this.aiming ? this.baseFov - 14 : this.baseFov;
-      if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-        this.camera.fov = THREE.MathUtils.damp(this.camera.fov, targetFov, 14, dt);
-        this.camera.updateProjectionMatrix();
-      }
-
-      let autoAimYaw = 0;
-      let autoAimPitch = 0;
-      let autoAimShiftX = 0;
-      if (this.autoAimActive) {
-        const ndcX = this.autoAimNormX * 2 - 1;
-        const ndcY = 1 - this.autoAimNormY * 2;
-        const tanHalfV = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
-        const tanHalfH = tanHalfV * this.camera.aspect;
-        const targetDist = 2.6;
-        const worldX = ndcX * tanHalfH * targetDist;
-        const worldY = ndcY * tanHalfV * targetDist;
-        const gunOriginX = 0.05;
-        const gunOriginY = -0.11;
-        const dx = worldX - gunOriginX;
-        const dy = worldY - gunOriginY;
-        const dz = -targetDist;
-
-        autoAimYaw = THREE.MathUtils.clamp(-Math.atan2(dx, -dz), -0.68, 0.68);
-        autoAimPitch = THREE.MathUtils.clamp(Math.atan2(dy, Math.hypot(dx, -dz)), -0.52, 0.52);
-        autoAimShiftX = THREE.MathUtils.clamp(ndcX * 0.045, -0.045, 0.045);
-      }
-
-      this.viewModel.update({
-        dt,
-        elapsed,
-        moveSpeedNorm: 0,
-        sprinting: false,
-        crouching: false,
-        aiming: this.aiming,
-        reloading: this.reloading,
-        reloadProgress,
-        lookDeltaX: 0,
-        lookDeltaY: 0,
-        autoAimYaw,
-        autoAimPitch,
-        autoAimShiftX,
-      });
-
-      this.combatFx.update(dt);
-      this.renderer.render(this.scene, this.camera);
+      // Allow real dt up to 0.2s so bullets & recoil run at true real-world speed even on low-FPS phones
+      const dt = Math.min(this.clock.getDelta(), 0.2);
+      this.stepAndRender(dt);
 
       if (this.isSoftwareGl) {
         this.afterDraw(tick);

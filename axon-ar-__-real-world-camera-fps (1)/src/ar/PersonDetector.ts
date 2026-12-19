@@ -77,7 +77,7 @@ export class PersonDetectorTracker {
   }
 
   public getDetectIntervalMs(): number {
-    return this.backendName === 'cpu' ? 110 : 55;
+    return this.backendName === 'cpu' ? 140 : 85;
   }
 
   public getTargets(): TrackedPerson[] {
